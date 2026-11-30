@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { serverCreateSchema } from "@/lib/validation";
-import { isAuthError, requireAdmin } from "@/server/auth";
+import { guardClientRate, isAuthError, requireAdmin } from "@/server/auth";
 import { createServer, listServers, toPublicServer } from "@/server/registry";
 import { listCachedTools } from "@/server/tool-cache";
 import { recordAudit } from "@/server/audit";
+import { readJson } from "@/server/http";
+import { effectiveStatus } from "@/server/status";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +16,7 @@ export async function GET() {
   return NextResponse.json({
     servers: servers.map((server) => ({
       ...toPublicServer(server),
+      status: effectiveStatus(server),
       toolCount: tools.filter((tool) => tool.serverId === server.id).length,
     })),
   });
@@ -23,14 +26,13 @@ export async function POST(request: NextRequest) {
   const auth = requireAdmin(request);
   if (isAuthError(auth)) return auth;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  const rateLimited = await guardClientRate(request, "write", 60);
+  if (rateLimited) return rateLimited;
 
-  const parsed = serverCreateSchema.safeParse(body);
+  const read = await readJson(request);
+  if (!read.ok) return read.response;
+
+  const parsed = serverCreateSchema.safeParse(read.value);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Validation failed", issues: parsed.error.flatten() },
@@ -51,6 +53,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ server: toPublicServer(server) }, { status: 201 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create server";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = /already exists/i.test(message) ? 409 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

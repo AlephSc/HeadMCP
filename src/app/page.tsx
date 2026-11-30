@@ -1,8 +1,30 @@
-import { Dashboard } from "@/components/dashboard";
+import { Dashboard, type PublicServer, type ToolInfo } from "@/components/dashboard";
+import { listServers, toPublicServer } from "@/server/registry";
+import { listCachedTools } from "@/server/tool-cache";
+import { effectiveStatus } from "@/server/status";
 
 const ENDPOINT = "/api/mcp";
 
-export default function HomePage() {
+// The dashboard is pre-rendered from the store so the first paint already shows
+// real servers (no empty flash, and server names are escaped in HTML).
+export const dynamic = "force-dynamic";
+
+export default async function HomePage() {
+  const [servers, tools] = await Promise.all([listServers(), listCachedTools()]);
+
+  const initialServers: PublicServer[] = servers.map((server) => ({
+    ...toPublicServer(server),
+    status: effectiveStatus(server),
+    toolCount: tools.filter((tool) => tool.serverId === server.id).length,
+  }));
+
+  const initialTools: ToolInfo[] = tools.map((tool) => ({
+    namespacedName: tool.namespacedName,
+    name: tool.name,
+    description: tool.description,
+    serverSlug: tool.serverSlug,
+  }));
+
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
       <header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -23,7 +45,7 @@ export default function HomePage() {
         </div>
       </header>
 
-      <Dashboard />
+      <Dashboard initialServers={initialServers} initialTools={initialTools} />
 
       <footer className="mt-10 border-t border-[var(--line)] pt-4 text-xs text-[var(--ink-muted)]">
         <p>

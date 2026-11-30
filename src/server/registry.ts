@@ -1,4 +1,5 @@
 import { getDb } from "./db";
+import { openSecret, sealSecret } from "./crypto";
 import type { AuthType, McpServerConfig, McpTransport, ServerStatus } from "@/types";
 import { nowIso, slugify, uuid } from "@/lib/utils";
 
@@ -22,7 +23,7 @@ interface ServerRow {
   updated_at: string;
 }
 
-function rowToConfig(row: ServerRow): McpServerConfig {
+async function rowToConfig(row: ServerRow): Promise<McpServerConfig> {
   return {
     id: row.id,
     name: row.name,
@@ -31,7 +32,7 @@ function rowToConfig(row: ServerRow): McpServerConfig {
     transport: row.transport,
     authType: row.auth_type,
     authHeaderName: row.auth_header_name ?? undefined,
-    authSecret: row.auth_secret ?? undefined,
+    authSecret: (await openSecret(row.auth_secret)) ?? undefined,
     enabled: row.enabled === 1,
     status: row.status,
     lastSeenAt: row.last_seen_at ?? undefined,
@@ -45,7 +46,7 @@ function rowToConfig(row: ServerRow): McpServerConfig {
 export async function listServers(): Promise<McpServerConfig[]> {
   const db = await getDb();
   const rows = await db.all<ServerRow>("SELECT * FROM servers ORDER BY created_at DESC");
-  return rows.map(rowToConfig);
+  return Promise.all(rows.map(rowToConfig));
 }
 
 export async function getServer(id: string): Promise<McpServerConfig | null> {
@@ -76,35 +77,57 @@ export async function createServer(input: CreateServerInput): Promise<McpServerC
   const db = await getDb();
   const now = nowIso();
   const baseSlug = slugify(input.name);
-  let slug = baseSlug;
-  for (let i = 2; (await getServerBySlug(slug)) !== null; i += 1) {
-    slug = `${baseSlug}-${i}`;
-  }
-  if (RESERVED_SLUGS.has(slug)) slug = `${slug}-server`;
-
   const id = uuid();
-  await db.run(
-    `INSERT INTO servers
-      (id, name, slug, base_url, transport, auth_type, auth_header_name, auth_secret,
-       enabled, status, timeout_ms, rate_limit_per_min, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?, ?)`,
-    [
-      id,
-      input.name.trim(),
-      slug,
-      input.baseUrl.trim(),
-      input.transport,
-      input.authType,
-      input.authHeaderName ?? null,
-      input.authSecret ?? null,
-      input.enabled ? 1 : 0,
-      input.timeoutMs ?? 30000,
-      input.rateLimitPerMin ?? 0,
-      now,
-      now,
-    ],
-  );
-  return (await getServer(id))!;
+  const sealed = await sealSecret(input.authSecret);
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    // Concurrent inserts can race on the unique slug; retry with a suffix.
+    const slug = await nextAvailableSlug(baseSlug, attempt);
+    try {
+      await db.run(
+        `INSERT INTO servers
+          (id, name, slug, base_url, transport, auth_type, auth_header_name, auth_secret,
+           enabled, status, timeout_ms, rate_limit_per_min, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?, ?)`,
+        [
+          attempt === 0 ? id : uuid(),
+          input.name.trim(),
+          slug,
+          input.baseUrl.trim(),
+          input.transport,
+          input.authType,
+          input.authHeaderName ?? null,
+          sealed,
+          input.enabled ? 1 : 0,
+          input.timeoutMs ?? 30000,
+          input.rateLimitPerMin ?? 0,
+          now,
+          now,
+        ],
+      );
+      const created = await getServerBySlug(slug);
+      if (created) return created;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const isUnique = /unique|constraint/i.test(message);
+      if (!isUnique || attempt === 4) {
+        // Do not leak storage internals to the client.
+        throw new Error(isUnique ? "Server name already exists" : "Failed to store server");
+      }
+    }
+  }
+  throw new Error("Failed to store server");
+}
+
+async function nextAvailableSlug(baseSlug: string, attempt: number): Promise<string> {
+  // `headmcp` is the gateway's own tool prefix, so shift it once.
+  const root = RESERVED_SLUGS.has(baseSlug) ? `${baseSlug}-server` : baseSlug;
+  if (attempt === 0 && !(await getServerBySlug(root))) return root;
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${root}-${i}`;
+    if (!(await getServerBySlug(candidate))) return candidate;
+  }
+  return `${root}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export async function updateServer(
@@ -113,37 +136,50 @@ export async function updateServer(
 ): Promise<McpServerConfig | null> {
   const existing = await getServer(id);
   if (!existing) return null;
+  const nextSecret =
+    patch.authSecret !== undefined && patch.authSecret !== ""
+      ? await sealSecret(patch.authSecret)
+      : (await getStoredSecret(id));
   const next = {
     name: patch.name?.trim() ?? existing.name,
     baseUrl: patch.baseUrl?.trim() ?? existing.baseUrl,
     transport: patch.transport ?? existing.transport,
     authType: patch.authType ?? existing.authType,
     authHeaderName: patch.authHeaderName !== undefined ? patch.authHeaderName : existing.authHeaderName,
-    authSecret: patch.authSecret !== undefined && patch.authSecret !== "" ? patch.authSecret : existing.authSecret,
     enabled: patch.enabled ?? existing.enabled,
     timeoutMs: patch.timeoutMs ?? existing.timeoutMs ?? 30000,
     rateLimitPerMin: patch.rateLimitPerMin ?? existing.rateLimitPerMin ?? 0,
   };
   const db = await getDb();
-  await db.run(
-    `UPDATE servers SET name=?, base_url=?, transport=?, auth_type=?,
-       auth_header_name=?, auth_secret=?, enabled=?, timeout_ms=?, rate_limit_per_min=?, updated_at=?
-     WHERE id=?`,
-    [
-      next.name,
-      next.baseUrl,
-      next.transport,
-      next.authType,
-      next.authHeaderName ?? null,
-      next.authSecret ?? null,
-      next.enabled ? 1 : 0,
-      next.timeoutMs,
-      next.rateLimitPerMin,
-      nowIso(),
-      id,
-    ],
-  );
+  try {
+    await db.run(
+      `UPDATE servers SET name=?, base_url=?, transport=?, auth_type=?,
+         auth_header_name=?, auth_secret=?, enabled=?, timeout_ms=?, rate_limit_per_min=?, updated_at=?
+       WHERE id=?`,
+      [
+        next.name,
+        next.baseUrl,
+        next.transport,
+        next.authType,
+        next.authHeaderName ?? null,
+        nextSecret,
+        next.enabled ? 1 : 0,
+        next.timeoutMs,
+        next.rateLimitPerMin,
+        nowIso(),
+        id,
+      ],
+    );
+  } catch {
+    throw new Error("Failed to update server");
+  }
   return getServer(id);
+}
+
+async function getStoredSecret(id: string): Promise<string | null> {
+  const db = await getDb();
+  const row = await db.get<{ auth_secret: string | null }>("SELECT auth_secret FROM servers WHERE id = ?", [id]);
+  return row?.auth_secret ?? null;
 }
 
 export async function deleteServer(id: string): Promise<boolean> {
@@ -172,6 +208,7 @@ export async function countServers(): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
+/** Slugs are stable identifiers; expose them but keep the raw secret server-side. */
 export function toPublicServer(server: McpServerConfig) {
   const { authSecret: _secret, ...rest } = server;
   return { ...rest, hasSecret: Boolean(_secret) };

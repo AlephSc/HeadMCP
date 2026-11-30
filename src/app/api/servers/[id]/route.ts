@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { serverUpdateSchema } from "@/lib/validation";
-import { isAuthError, requireAdmin } from "@/server/auth";
+import { guardClientRate, isAuthError, requireAdmin } from "@/server/auth";
 import {
   deleteServer,
   getServer,
@@ -10,6 +10,8 @@ import {
 } from "@/server/registry";
 import { recordAudit } from "@/server/audit";
 import { listDeviceEvents } from "@/server/device-events";
+import { readJson } from "@/server/http";
+import { effectiveStatus } from "@/server/status";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -21,7 +23,10 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const server = await getServer(id);
   if (!server) return NextResponse.json({ error: "Not found" }, { status: 404 });
   const events = await listDeviceEvents(server.id, 10);
-  return NextResponse.json({ server: toPublicServer(server), events });
+  return NextResponse.json({
+    server: { ...toPublicServer(server), status: effectiveStatus(server) },
+    events,
+  });
 }
 
 export async function PATCH(request: NextRequest, { params }: Ctx) {
@@ -29,13 +34,12 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
   if (isAuthError(auth)) return auth;
   const { id } = await params;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  const parsed = serverUpdateSchema.safeParse(body);
+  const rateLimited = await guardClientRate(request, "write", 60);
+  if (rateLimited) return rateLimited;
+
+  const read = await readJson(request);
+  if (!read.ok) return read.response;
+  const parsed = serverUpdateSchema.safeParse(read.value);
   if (!parsed.success) {
     return NextResponse.json({ error: "Validation failed", issues: parsed.error.flatten() }, { status: 400 });
   }
@@ -46,7 +50,15 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: `Slug '${existing.slug}' is reserved` }, { status: 400 });
   }
 
-  const updated = await updateServer(id, parsed.data);
+  let updated;
+  try {
+    updated = await updateServer(id, parsed.data);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update server" },
+      { status: 500 },
+    );
+  }
   if (!updated) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   await recordAudit({

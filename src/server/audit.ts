@@ -55,7 +55,19 @@ export interface RecordAuditInput {
   errorMessage?: string;
 }
 
+/** Keeps the audit table bounded without needing a cron trigger. */
+export async function pruneAuditLog(retentionDays = 30): Promise<number> {
+  const db = await getDb();
+  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  const res = await db.run("DELETE FROM audit_log WHERE created_at < ?", [cutoff]);
+  return res.changes;
+}
+
 export async function recordAudit(input: RecordAuditInput): Promise<AuditEntry> {
+  // Opportunistic retention (sampled) so the table cannot grow unbounded.
+  if (Math.random() < 0.02) {
+    await pruneAuditLog().catch(() => 0);
+  }
   const db = await getDb();
   const entry: AuditEntry = {
     id: uuid(),

@@ -9,7 +9,10 @@
 | Realtime | SSE `/api/events` yang **mem-poll store** | Benar antar-isolate; tidak bergantung pub/sub in-memory |
 | Kontrol 2 arah | Tool call AI→device + `POST /api/events/ingest` device→UI | Ack/tool result < 3s terukur; event masuk < 5s |
 | Auth | Bearer terpisah: admin, MCP client, device | Perbandingan constant-time, cek origin untuk mutasi |
-| Rate limit | Tabel `rate_limits`, fixed window 60s | Atomik (`ON CONFLICT … RETURNING`), jalan antar-isolate |
+| Rate limit | Tabel `rate_limits`, fixed window 60s | Atomik (`ON CONFLICT … RETURNING`), jalan antar-isolate; per server + per IP |
+| Secret upstream | AES-GCM at-rest (`HEADMCP_SECRET_KEY`) | `src/server/crypto.ts`; row plaintext lama tetap terbaca |
+| Render | Dashboard di-render server (RSC) lalu dihidrasi | LCP/CLS baik, nama server ter-escape di HTML |
+| Status | Terderivasi saat baca (10 menit tanpa `last_seen` → offline) | Tanpa cron, `src/server/status.ts` |
 | Namespace | `<serverSlug>__<toolName>` + prefix `headmcp__` dicadangkan | Slug unik, collision antar-server tidak mungkin |
 
 ## Komponen
@@ -30,6 +33,14 @@ flowchart LR
   SSE --> UI
 ```
 
+## Hardening request
+
+- Body JSON dibatasi 256 KB (device 64 KB) sebelum parsing (`src/server/http.ts`).
+- URL upstream lewat `src/lib/url-guard.ts`: http(s) saja, tanpa credential inline, metadata cloud diblokir, host privat/loopback ditolak di produksi kecuali `HEADMCP_ALLOW_PRIVATE_UPSTREAMS=true`.
+- Nama header auth divalidasi sebagai token RFC dan tidak boleh header milik transport.
+- Rate limit per IP untuk mutasi (60/menit), MCP (240/menit), device (240/menit).
+- `/api/*` selalu `Cache-Control: no-store`; error store disanitasi di route.
+
 ## Batas kepercayaan
 
 - Input UI/API/device: tidak dipercaya, divalidasi Zod (`src/lib/validation.ts`).
@@ -43,7 +54,7 @@ flowchart LR
 - `tool_cache` — hasil discovery per server (FK cascade), nama ter-namespace + schema JSON.
 - `audit_log` — kind (`server.create|update|delete|refresh`, `tool.call`, `device.event`, `status.change`), actor, status, durasi, payload teredaksi.
 - `device_events` — event dari device untuk UI.
-- `rate_limits` — key, window_start, count.
+- `rate_limits` — key, window_start, count (bucket per server dan per IP).
 
 Migrasi idempotent dijalankan saat koneksi pertama (`src/server/db.ts`), dan tersedia di `db/schema.sql` untuk pre-provision D1.
 

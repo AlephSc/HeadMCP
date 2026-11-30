@@ -1,6 +1,7 @@
 "use client";
 
 import type { AuditEvent } from "@/types";
+import { formatIsoShort } from "@/lib/utils";
 
 function statusClass(status?: string): string {
   switch (status) {
@@ -59,7 +60,7 @@ export function LogsPanel({ events, connected }: { events: AuditEvent[]; connect
               {events.map((event) => (
                 <tr key={event.id} className="border-t border-[var(--line)] align-top">
                   <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px]">
-                    {new Date(event.createdAt).toLocaleTimeString()}
+                    {formatIsoShort(event.createdAt).slice(11)}
                   </td>
                   <td className="px-3 py-2">{event.kind}</td>
                   <td className="px-3 py-2">{event.serverName ?? event.serverId ?? "—"}</td>

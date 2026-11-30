@@ -1,6 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createGatewayServer } from "@/server/gateway";
-import { requireMcpAuth } from "@/server/auth";
+import { guardClientRate, requireMcpAuth } from "@/server/auth";
 import { NextRequest } from "next/server";
 
 export const runtime = "nodejs";
@@ -9,6 +9,9 @@ export const dynamic = "force-dynamic";
 async function handle(req: NextRequest): Promise<Response> {
   const authError = requireMcpAuth(req);
   if (authError) return authError;
+
+  const rateLimited = await guardClientRate(req, "mcp", 240);
+  if (rateLimited) return rateLimited;
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

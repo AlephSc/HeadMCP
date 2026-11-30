@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireDeviceAuth } from "@/server/auth";
+import { guardClientRate, requireDeviceAuth } from "@/server/auth";
 import { deviceEventSchema } from "@/lib/validation";
 import { getServer, getServerBySlug, setServerStatus } from "@/server/registry";
 import { recordDeviceEvent } from "@/server/device-events";
 import { recordAudit } from "@/server/audit";
 import { nowIso } from "@/lib/utils";
+import { readJson } from "@/server/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,14 +20,13 @@ export async function POST(req: NextRequest) {
   const authError = requireDeviceAuth(req);
   if (authError) return authError;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  const rateLimited = await guardClientRate(req, "device", 240);
+  if (rateLimited) return rateLimited;
 
-  const parsed = deviceEventSchema.safeParse(body);
+  const read = await readJson(req, 64 * 1024);
+  if (!read.ok) return read.response;
+
+  const parsed = deviceEventSchema.safeParse(read.value);
   if (!parsed.success) {
     return NextResponse.json({ error: "Validation failed", issues: parsed.error.flatten() }, { status: 400 });
   }

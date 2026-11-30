@@ -12,6 +12,7 @@ import { recordAudit } from "./audit";
 import { checkRateLimit } from "./rate-limit";
 import { listDeviceEvents } from "./device-events";
 import { nowIso, slugify } from "@/lib/utils";
+import { effectiveStatus } from "./status";
 import { getEnv } from "@/lib/env";
 import { GATEWAY_TOOLS, type McpServerConfig, type ServerStatus, type ToolDescriptor } from "@/types";
 
@@ -122,7 +123,7 @@ async function runMetaTool(name: string, args: Record<string, unknown>): Promise
         servers: servers.map((s) => ({
           slug: s.slug,
           name: s.name,
-          status: s.status,
+          status: effectiveStatus(s),
           enabled: s.enabled,
           transport: s.transport,
           lastSeenAt: s.lastSeenAt ?? null,
@@ -171,7 +172,7 @@ async function runMetaTool(name: string, args: Record<string, unknown>): Promise
       return textResult({
         slug: server.slug,
         name: server.name,
-        status: server.status,
+        status: effectiveStatus(server),
         enabled: server.enabled,
         lastSeenAt: server.lastSeenAt ?? null,
         recentEvents: events,

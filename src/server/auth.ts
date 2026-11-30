@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getEnv } from "@/lib/env";
+import { checkRateLimit, rateLimitHeaders } from "./rate-limit";
 
 /** Constant-time-ish comparison to avoid leaking token length/content via timing. */
 function safeEqual(a: string, b: string): boolean {
@@ -107,6 +108,24 @@ export function requireDeviceAuth(request: NextRequest): NextResponse | null {
 
 export function isAuthError(value: NextResponse | { actor: string }): value is NextResponse {
   return value instanceof NextResponse;
+}
+
+/**
+ * Coarse per-IP guard for mutating endpoints and the MCP transport.
+ * Complements the per-server limiter so one client cannot exhaust a Worker.
+ */
+export async function guardClientRate(
+  request: NextRequest,
+  bucket: string,
+  limit = 120,
+  windowSeconds = 60,
+): Promise<NextResponse | null> {
+  const result = await checkRateLimit(`ip:${bucket}:${clientKey(request)}`, limit, windowSeconds);
+  if (result.allowed) return null;
+  return NextResponse.json(
+    { error: "Too many requests", retryAfterSeconds: result.retryAfterSeconds },
+    { status: 429, headers: rateLimitHeaders(result) },
+  );
 }
 
 export function clientKey(request: NextRequest): string {

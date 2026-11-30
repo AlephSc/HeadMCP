@@ -1,9 +1,14 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { NextRequest } from "next/server";
+import { isAuthError, requireAdmin } from "@/server/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = requireAdmin(request);
+  if (isAuthError(auth)) return auth;
+
   const out: Record<string, unknown> = {};
   try {
     const ctx = getCloudflareContext();

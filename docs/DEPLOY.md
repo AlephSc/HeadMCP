@@ -66,6 +66,14 @@ done
 
 Lalu daftarkan `https://headmcp-demo-<k>.alephsc25.workers.dev/mcp` lewat UI/API dan jalankan refresh.
 
+## 6b. Audit keamanan & regresi
+
+```bash
+BASE=... ADMIN_TOKEN=... MCP_TOKEN=... DEVICE_TOKEN=... bash scripts/pentest.sh
+```
+
+48 cek (auth matrix, CSRF, header, secret, input, XSS, IDOR, JSON-RPC, rate limit). Ringkasan temuan: [`docs/PENTEST.md`](./PENTEST.md).
+
 ## 7. Rollback
 
 ```bash
@@ -78,6 +86,8 @@ npx wrangler rollback <deployment-id>
 - D1 region APAC; pindah lokasi butuh DB baru + migrasi data.
 - Rotasi token: upload secret baru, deploy ulang tidak perlu (secret langsung berlaku), lalu perbarui klien.
 - `HEADMCP_DRIVER=d1` di `wrangler.jsonc` memaksa driver D1 walau berjalan di Node.
+`HEADMCP_ALLOW_PRIVATE_UPSTREAMS=false` di produksi: upstream LAN harus di-opt-in.
+`npm run dev` memakai binding D1 yang sama lewat Miniflare (`initOpenNextCloudflareForDev`), jadi dev dan produksi berbagi satu mesin storage (state di `.wrangler/`).
 - Jangan commit `.open-next/`, `.wrangler/`, `data/`.
 
 ## Self-host alternatif (Node)

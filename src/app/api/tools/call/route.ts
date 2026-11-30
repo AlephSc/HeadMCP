@@ -3,6 +3,7 @@ import { isAuthError, requireAdmin } from "@/server/auth";
 import { callToolByServerId } from "@/server/gateway";
 import { findToolByNamespacedName } from "@/server/tool-cache";
 import { toolCallSchema } from "@/lib/validation";
+import { readJson } from "@/server/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,13 +12,9 @@ export async function POST(req: NextRequest) {
   const auth = requireAdmin(req);
   if (isAuthError(auth)) return auth;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  const parsed = toolCallSchema.safeParse(body);
+  const read = await readJson(req, undefined, { allowEmpty: true });
+  if (!read.ok) return read.response;
+  const parsed = toolCallSchema.safeParse(read.value);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Validation failed", issues: parsed.error.flatten() },

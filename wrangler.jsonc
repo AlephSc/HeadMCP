@@ -21,6 +21,7 @@
   ],
   "vars": {
     "HEADMCP_DRIVER": "d1",
+    "HEADMCP_ALLOW_PRIVATE_UPSTREAMS": "false",
     "NODE_ENV": "production",
     "HEADMCP_DB_PATH": "./data/headmcp.db"
   }

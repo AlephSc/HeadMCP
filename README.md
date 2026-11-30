@@ -1,24 +1,25 @@
 # HeadMCP
 
-HeadMCP adalah **MCP gateway terpusat**: banyak MCP server (cabang) digabung menjadi satu endpoint MCP dengan namespace aman, UI konfigurasi, kontrol dua arah, dan audit log real-time.
+HeadMCP adalah **MCP gateway terpusat**: banyak MCP server (cabang) digabung menjadi satu endpoint MCP dengan namespace aman, UI konfigurasi, kontrol dua arah, audit log real-time, dan hardening keamanan.
 
 Live: **https://headmcp.alephsc25.workers.dev**
 
 ## Status
 
-MVP selesai & ter-deploy (Cloudflare Workers + D1). Semua fase P0–P3 di [`docs/PRD.md`](./docs/PRD.md) terimplementasi.
+MVP selesai & ter-deploy (Cloudflare Workers + D1), sudah melewati siklus test → deploy → pentest → fix.
 
 | Area | Kondisi |
 |---|---|
 | MCP gateway (`/api/mcp`, streamable HTTP) | ✅ tools diagregasi dari semua upstream aktif, prefix `<slug>__<tool>` |
-| UI konfigurasi | ✅ add / edit / delete / enable, timeout & rate limit per server |
+| UI konfigurasi | ✅ SSR + add / edit / delete / enable, timeout & rate limit per server |
 | Tool discovery | ✅ otomatis saat create & refresh |
 | Kontrol dua arah | ✅ AI → device lewat tool; device → UI lewat `POST /api/events/ingest` |
-| Monitoring real-time | ✅ SSE `/api/events`, status online/offline/error + `last_seen` |
-| Audit log | ✅ tabel `audit_log`, endpoint `/api/logs`, panel Logs |
-| Rate limit | ✅ per server, `429` + `Retry-After` |
-| Auth | ✅ Bearer admin untuk UI/mutasi, token MCP terpisah, token device terpisah |
-| Test | ✅ 42 test (unit + integrasi + MCP end-to-end) |
+| Monitoring real-time | ✅ SSE `/api/events`, status online/offline + `last_seen` (offline terderivasi) |
+| Audit log | ✅ tabel `audit_log` + retensi 30 hari, endpoint `/api/logs`, panel Logs |
+| Rate limit | ✅ per server **dan** per IP (`429` + `Retry-After`) |
+| Auth | ✅ Bearer terpisah: admin / MCP client / device, constant-time, cek origin |
+| Rahasia upstream | ✅ AES-GCM at-rest (`HEADMCP_SECRET_KEY`), tidak pernah ke browser |
+| Test | ✅ 69 test (unit + integrasi + MCP end-to-end) + smoke 11 + pentest 48 |
 
 ## Arsitektur singkat
 
@@ -32,7 +33,17 @@ Operator ──Bearer admin token──▶ /api/* ──┘        │
 Device ──x-device-token──▶ /api/events/ingest ──▶ SSE /api/events ──▶ UI
 ```
 
-Detail: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
+Detail: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · hasil audit: [`docs/PENTEST.md`](./docs/PENTEST.md).
+
+## Storage
+
+Satu cerita penyimpanan: **Cloudflare D1** di semua lingkungan.
+
+- Produksi: binding `DB` (D1) di Worker.
+- `npm run dev`: `initOpenNextCloudflareForDev()` memakai binding D1 yang sama lewat Miniflare (state di `.wrangler/`).
+- Test/self-host Node murni: `node:sqlite` (fallback otomatis, tanpa native module).
+
+Driver dipilih runtime; `HEADMCP_DRIVER=sqlite|d1` hanya untuk memaksa.
 
 ## Quick start (lokal)
 
@@ -44,8 +55,6 @@ npm run dev
 
 Buka http://localhost:3000, tempel `HEADMCP_ADMIN_TOKEN` di panel token, lalu daftarkan upstream.
 
-Storage lokal memakai `node:sqlite` (file `./data/headmcp.db`); produksi memakai Cloudflare D1. Driver dipilih otomatis (`HEADMCP_DRIVER=sqlite|d1` untuk memaksa).
-
 ## Environment
 
 | Variabel | Wajib | Keterangan |
@@ -53,9 +62,11 @@ Storage lokal memakai `node:sqlite` (file `./data/headmcp.db`); produksi memakai
 | `HEADMCP_ADMIN_TOKEN` | produksi | Bearer untuk mutasi UI/API + stream event (≥16 char) |
 | `HEADMCP_MCP_TOKEN` | produksi | Bearer untuk `/api/mcp` (fallback ke admin token) |
 | `HEADMCP_DEVICE_TOKEN` | opsional | Token device untuk `/api/events/ingest` |
-| `HEADMCP_DB_PATH` | — | Path SQLite lokal (default `./data/headmcp.db`) |
+| `HEADMCP_SECRET_KEY` | disarankan | Kunci enkripsi AES-GCM untuk secret upstream at-rest |
+| `HEADMCP_ALLOW_PRIVATE_UPSTREAMS` | opsional | `true` bila upstream LAN/loopback diizinkan (default: hanya non-produksi) |
+| `HEADMCP_DB_PATH` | — | Path SQLite untuk mode Node (default `./data/headmcp.db`) |
 | `HEADMCP_COMMAND_TIMEOUT_MS` | — | Timeout default tool call (default 30000) |
-| `NEXT_PUBLIC_APP_URL` | — | Base URL publik untuk metadata & cek origin |
+| `NEXT_PUBLIC_APP_URL` | — | Base URL publik (metadata, cek origin tambahan) |
 
 ## API
 
@@ -71,24 +82,16 @@ Storage lokal memakai `node:sqlite` (file `./data/headmcp.db`); produksi memakai
 | GET | `/api/events` | admin | SSE status + audit |
 | POST | `/api/events/ingest` | device token | Event dari device |
 | GET | `/api/health` | — | Health + driver DB + jumlah server/tool |
-| GET | `/api/debug-env` | — | Nama binding + panjang nilai (diagnosa deploy) |
+| GET | `/api/debug-env` | admin | Nama binding + panjang nilai (diagnosa deploy) |
 
-Meta-tool MCP: `headmcp__list_servers`, `headmcp__list_tools`, `headmcp__call_tool`, `headmcp__server_status` (server switching aman secara namespace).
+Meta-tool MCP: `headmcp__list_servers`, `headmcp__list_tools`, `headmcp__call_tool`, `headmcp__server_status`.
 
-## Test
-
-```bash
-npm run typecheck && npm run lint && npm test
-```
-
-Test integrasi menjalankan upstream MCP HTTP sungguhan (bukan stub) untuk menguji discovery, proxy, timeout, rate limit, dan endpoint MCP.
-
-Smoke test produksi:
+## Test & audit
 
 ```bash
-BASE=https://headmcp.alephsc25.workers.dev \
-ADMIN_TOKEN=... MCP_TOKEN=... DEVICE_TOKEN=... \
-bash scripts/smoke.sh
+npm run typecheck && npm run lint && npm test     # 69 test
+BASE=... ADMIN_TOKEN=... bash scripts/smoke.sh    # 11 cek fungsional
+BASE=... ADMIN_TOKEN=... MCP_TOKEN=... DEVICE_TOKEN=... bash scripts/pentest.sh   # 48 cek keamanan
 ```
 
 ## Deploy
@@ -102,17 +105,24 @@ npm run deploy
 
 ## Keamanan
 
-- Semua boundary divalidasi Zod; secret upstream tidak pernah dikirim ke browser.
-- CSP ketat dengan nonce (`script-src 'self' 'nonce-…' 'strict-dynamic'`), tanpa `unsafe-inline` untuk script.
-- Mutasi menolak origin asing; response berisi HSTS di produksi.
-- Audit log merahasiakan payload besar (dipotong) dan menyimpan nama server/tool, status, durasi.
+- **Auth**: tiga token terpisah, perbandingan constant-time, cek origin (same-host atau `NEXT_PUBLIC_APP_URL`), MCP tidak menerima token admin.
+- **Secret upstream**: AES-GCM at-rest bila `HEADMCP_SECRET_KEY` diset; tidak pernah dikembalikan API (`toPublicServer`).
+- **SSRF**: hanya http(s), tanpa credential inline, metadata cloud diblokir, host privat/loopback ditolak di produksi kecuali di-opt-in.
+- **Header injection**: nama header divalidasi sebagai token RFC, header milik transport (`Host`, `Content-Length`, `Cookie`, …) ditolak.
+- **Payload**: body JSON dibatasi 256 KB (device 64 KB) sebelum parsing; semua input lewat Zod.
+- **CSP**: nonce + `strict-dynamic` tanpa `unsafe-inline` untuk script; HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`.
+- **Cache**: semua `/api/*` `no-store`.
+- **Rate limit**: per server (429 + `Retry-After`) dan per IP untuk mutasi/MCP/device.
+- **Audit**: retensi 30 hari (prune ter-sampling), payload dipotong.
+- **Supply chain**: `npm audit` bersih (0 vulnerabilities).
 
-## Batasan MVP
+## Batasan yang diketahui
 
-- Satu operator (belum multi-tenant/RBAC).
-- Stream event menutup koneksi tiap 5 menit lalu klien menyambung ulang (batas Worker).
+- Metadata server (nama, URL upstream, status) dapat dibaca tanpa token — UI dashboard sengaja publik, tapi tidak ada secret di dalamnya.
+- Satu token device bersama untuk semua device (belum per-device credential).
+- SSE menutup koneksi tiap 5 menit; klien menyambung ulang otomatis.
+- Satu operator, belum multi-tenant/RBAC.
 - Device fisik butuh bridge MCP; belum ada firmware contoh.
-- Token device masih satu nilai bersama untuk semua device.
 
 ## Lisensi
 

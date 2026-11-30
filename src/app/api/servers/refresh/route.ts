@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isAuthError, requireAdmin } from "@/server/auth";
+import { guardClientRate, isAuthError, requireAdmin } from "@/server/auth";
 import { discoverAndCache, refreshAllEnabledServers } from "@/server/gateway";
 import { getServer } from "@/server/registry";
+import { readJson } from "@/server/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,7 +11,12 @@ export async function POST(req: NextRequest) {
   const auth = requireAdmin(req);
   if (isAuthError(auth)) return auth;
 
-  const body = (await req.json().catch(() => ({}))) as { serverId?: string };
+  const rateLimited = await guardClientRate(req, "write", 60);
+  if (rateLimited) return rateLimited;
+
+  const read = await readJson(req, undefined, { allowEmpty: true });
+  if (!read.ok) return read.response;
+  const body = read.value as { serverId?: string };
   try {
     if (body.serverId) {
       const server = await getServer(body.serverId);

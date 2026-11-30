@@ -52,3 +52,4 @@ tests/.tmp/
 # IDE
 .vscode/
 .idea/
+AGENTS.md

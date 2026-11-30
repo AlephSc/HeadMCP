@@ -6,10 +6,11 @@ import { ServerForm, type ServerFormData } from "./server-form";
 import { ToolTester } from "./tool-tester";
 import { LogsPanel } from "./logs-panel";
 import type { AuditEvent, McpServerConfig } from "@/types";
+import { formatIsoShort } from "@/lib/utils";
 
-type PublicServer = Omit<McpServerConfig, "authSecret"> & { hasSecret?: boolean; toolCount?: number };
+export type PublicServer = Omit<McpServerConfig, "authSecret"> & { hasSecret?: boolean; toolCount?: number };
 
-interface ToolInfo {
+export interface ToolInfo {
   namespacedName: string;
   name: string;
   description?: string;
@@ -24,11 +25,17 @@ function readStoredToken(): string {
   return localStorage.getItem(TOKEN_KEY) ?? "";
 }
 
-export function Dashboard() {
-  const [servers, setServers] = useState<PublicServer[]>([]);
-  const [tools, setTools] = useState<ToolInfo[]>([]);
+export function Dashboard({
+  initialServers,
+  initialTools,
+}: {
+  initialServers?: PublicServer[];
+  initialTools?: ToolInfo[];
+} = {}) {
+  const [servers, setServers] = useState<PublicServer[]>(initialServers ?? []);
+  const [tools, setTools] = useState<ToolInfo[]>(initialTools ?? []);
   const [logs, setLogs] = useState<AuditEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialServers);
   const [error, setError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<PublicServer | null>(null);
@@ -39,6 +46,7 @@ export function Dashboard() {
   const cursorRef = useRef<string>("");
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot localStorage sync after mount
     setAdminToken(readStoredToken());
   }, []);
 
@@ -47,8 +55,8 @@ export function Dashboard() {
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, []);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const refresh = useCallback(async (options: { silent?: boolean } = {}) => {
+    if (!options.silent) setLoading(true);
     setError(null);
     try {
       const hasToken = Boolean(readStoredToken());
@@ -79,7 +87,8 @@ export function Dashboard() {
   }, [authHeaders]);
 
   useEffect(() => {
-    void refresh();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- background revalidation of the server-rendered data
+    void refresh({ silent: true });
   }, [refresh]);
 
   /* ---------------------------------------------------------- live stream */
@@ -344,7 +353,7 @@ export function Dashboard() {
                           <p className="text-xs text-[var(--ink-muted)]">
                             slug: <code>{server.slug}</code> · transport: {server.transport} · auth: {server.authType}
                             {server.rateLimitPerMin ? ` · limit: ${server.rateLimitPerMin}/min` : ""}
-                            {server.lastSeenAt ? ` · last seen: ${new Date(server.lastSeenAt).toLocaleString()}` : ""}
+                            {server.lastSeenAt ? ` · last seen: ${formatIsoShort(server.lastSeenAt)}` : ""}
                           </p>
                         </div>
                         <div className="flex shrink-0 flex-wrap gap-2">

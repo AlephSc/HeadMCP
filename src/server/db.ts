@@ -109,7 +109,7 @@ function createSqliteClient(env: AppEnv): SqlClient {
         const path = await import("node:path");
         const dbPath = path.isAbsolute(env.HEADMCP_DB_PATH)
           ? env.HEADMCP_DB_PATH
-          : path.join(process.cwd(), env.HEADMCP_DB_PATH);
+          : path.join(/*turbopackIgnore: true*/ process.cwd(), env.HEADMCP_DB_PATH);
         fs.mkdirSync(path.dirname(dbPath), { recursive: true });
         const database = new DatabaseSync(dbPath);
         database.exec("PRAGMA journal_mode = WAL");

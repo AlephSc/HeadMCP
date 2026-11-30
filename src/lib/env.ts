@@ -6,6 +6,8 @@ const envSchema = z.object({
   HEADMCP_ADMIN_TOKEN: z.string().min(16).optional(),
   HEADMCP_MCP_TOKEN: z.string().min(16).optional(),
   HEADMCP_DEVICE_TOKEN: z.string().min(16).optional(),
+  HEADMCP_SECRET_KEY: z.string().min(16).optional(),
+  HEADMCP_ALLOW_PRIVATE_UPSTREAMS: z.enum(["true", "false"]).optional(),
   HEADMCP_DB_PATH: z.string().default("./data/headmcp.db"),
   HEADMCP_DRIVER: z.enum(["sqlite", "d1"]).optional(),
   HEADMCP_COMMAND_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),

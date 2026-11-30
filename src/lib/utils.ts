@@ -30,3 +30,14 @@ export function safeJson(value: unknown, maxLen = 4000): string {
     return '"[unserializable]"';
   }
 }
+
+/**
+ * Locale/timezone-independent timestamp for SSR + hydration.
+ * (toLocaleString() differs between the Worker and the browser and causes
+ * React hydration text mismatches.)
+ */
+export function formatIsoShort(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return `${parsed.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
