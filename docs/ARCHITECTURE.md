@@ -1,101 +1,75 @@
-# Architecture — HeadMCP MVP
+# Architecture — HeadMCP
 
-## Keputusan Default (dicatat eksplisit)
+## Keputusan final
 
-Karena PRD awal masih punya blocker, iterasi ini mengunci **default MVP** yang reversible:
-
-| Keputusan | Pilihan MVP | Alasan | Reversible ke |
-|---|---|---|---|
-| Stack | Next.js App Router + TypeScript + Node MCP SDK | Jalan lokal, UI+API satu repo, universal untuk berbagai MCP transport | Cloudflare Workers/DO adapter |
-| Storage | SQLite (file lokal) | Simple, persistence lokal, mudah migrasi | D1/Postgres/KV |
-| Auth | Token statis per upstream MCP + `HEADMCP_ADMIN_TOKEN` untuk UI mutasi | MVP cepat, no OAuth dependency | OAuth/OIDC per server, mTLS |
-| Realtime UI | Server-Sent Events (SSE) untuk status/log stream; WebSocket opsional fase lanjut | Lebih simple di Next route handler | WebSocket/DO hibernation |
-| Scope device | Fokus MCP server software dulu; device fisik lewat MCP bridge | Universal tanpa firmware lock-in | ESP32/Arduino direct bridge |
+| Keputusan | Pilihan | Catatan |
+|---|---|---|
+| Runtime | Cloudflare Workers (OpenNext) | Worker + static assets; tidak ada server Node terus-menerus |
+| Storage | Cloudflare D1 (produksi) / `node:sqlite` (lokal, test) | Driver dipilih runtime lewat binding `DB` atau `HEADMCP_DRIVER` |
+| Realtime | SSE `/api/events` yang **mem-poll store** | Benar antar-isolate; tidak bergantung pub/sub in-memory |
+| Kontrol 2 arah | Tool call AI→device + `POST /api/events/ingest` device→UI | Ack/tool result < 3s terukur; event masuk < 5s |
+| Auth | Bearer terpisah: admin, MCP client, device | Perbandingan constant-time, cek origin untuk mutasi |
+| Rate limit | Tabel `rate_limits`, fixed window 60s | Atomik (`ON CONFLICT … RETURNING`), jalan antar-isolate |
+| Namespace | `<serverSlug>__<toolName>` + prefix `headmcp__` dicadangkan | Slug unik, collision antar-server tidak mungkin |
 
 ## Komponen
 
 ```mermaid
 flowchart LR
-  Agent[AI Agent / MCP Client] -->|MCP HTTP/SSE| Gateway[HeadMCP Gateway Endpoint]
-  UI[Web UI] -->|REST + SSE| API[Next.js Route Handlers]
-  API --> Registry[Server Registry]
-  Gateway --> Registry
-  Registry --> DB[(SQLite)]
-  Registry --> Adapter1[Upstream MCP Adapter]
-  Adapter1 --> S1[Upstream MCP Server A]
-  Adapter1 --> S2[Upstream MCP Server B]
-  Adapter1 --> S3[Device Bridge MCP]
-  Gateway --> Audit[Audit Log]
-  API --> Audit
+  Agent[AI Agent / MCP Client] -->|Bearer MCP| GW[MCP Gateway /api/mcp]
+  UI[Web UI] -->|Bearer admin| API[Route Handlers]
+  Device[Device / bridge] -->|x-device-token| ING[/api/events/ingest/]
+  API --> Reg[Registry + Tool Cache]
+  GW --> Reg
+  Reg --> DB[(D1 / SQLite)]
+  GW --> Up[Upstream adapter streamable-http/SSE]
+  Up --> S1[Upstream MCP]
+  GW --> Audit[(audit_log)]
+  Reg --> Audit
+  Audit --> SSE[/api/events SSE/]
+  SSE --> UI
 ```
 
-## Batas Kepercayaan
+## Batas kepercayaan
 
-- **Client/UI input**: tidak dipercaya. Semua payload divalidasi Zod.
-- **Upstream MCP response**: diperlakukan sebagai data eksternal; error di-sanitize sebelum ke UI.
-- **Secrets**: token upstream hanya di server env/DB terenkripsi-at-rest (MVP: env/file local, jangan log).
-- **Mutations**: hanya lewat server route handler dengan auth admin token + CSRF/origin check.
+- Input UI/API/device: tidak dipercaya, divalidasi Zod (`src/lib/validation.ts`).
+- Response upstream: data eksternal; error di-sanitize jadi teks MCP sebelum keluar.
+- Secret upstream: hanya kolom DB server-side, tidak pernah dikembalikan (`toPublicServer`).
+- Mutasi: token admin + cek origin (same-host atau `NEXT_PUBLIC_APP_URL`).
 
-## Model Data Awal
+## Model data
 
-### `servers`
-- `id` (uuid)
-- `name` (slug, unik)
-- `base_url`
-- `transport` (`streamable-http` | `sse`)
-- `auth_type` (`bearer` | `none` | `header`)
-- `auth_secret_ref` (referensi env/key; MVP: encrypted blob/local secret)
-- `enabled` (bool)
-- `status` (`online` | `offline` | `error` | `unknown`)
-- `last_seen_at`
-- `created_at`, `updated_at`
+- `servers` — id, name, slug unik, base_url, transport, auth, secret, enabled, status, last_seen_at, timeout_ms, rate_limit_per_min, timestamps.
+- `tool_cache` — hasil discovery per server (FK cascade), nama ter-namespace + schema JSON.
+- `audit_log` — kind (`server.create|update|delete|refresh`, `tool.call`, `device.event`, `status.change`), actor, status, durasi, payload teredaksi.
+- `device_events` — event dari device untuk UI.
+- `rate_limits` — key, window_start, count.
 
-### `tool_cache`
-- `server_id`
-- `tool_name`
-- `namespaced_name` (`{serverSlug}_{toolName}`)
-- `description`
-- `input_schema_json`
-- `last_synced_at`
+Migrasi idempotent dijalankan saat koneksi pertama (`src/server/db.ts`), dan tersedia di `db/schema.sql` untuk pre-provision D1.
 
-### `command_logs`
-- `id`
-- `server_id`
-- `tool_name`
-- `request_json` (redacted)
-- `response_json` (redacted/truncated)
-- `status` (`pending` | `ok` | `error` | `timeout`)
-- `duration_ms`
-- `created_at`
+## Alur gateway
 
-## MCP Gateway Behavior
+1. `tools/list`: meta-tool + tool ter-cache dari server enabled (discovery on-demand bila cache kosong).
+2. `tools/call`: `headmcp__*` → handler meta; selain itu parse prefix → server → rate limit → timeout per server → proxy.
+3. Setiap hasil (ok/error/timeout) menulis audit + update `status`/`last_seen_at`.
+4. `status.change` hanya dicatat saat status benar-benar berubah.
 
-1. **List tools**: agregasi tool dari semua server enabled+online; namespace default `{server}_{tool}`.
-2. **Call tool**: route berdasarkan prefix namespace ke upstream adapter.
-3. **Timeout**: default 30s command, ack cepat untuk status pending.
-4. **Error mapping**: upstream error dinormalisasi ke bentuk MCP error yang aman.
-5. **Refresh**: sync tools saat add/update server, dan periodic refresh.
+## Realtime
 
-## Security Baseline (F3)
+- `/api/events` mengirim frame `audit` dengan cursor `created_at|id`, heartbeat 15s, tutup di 5 menit; klien menyambung ulang dengan `Last-Event-ID`.
+- Poll store tiap 2s membuat isolate mana pun melihat perubahan (termasuk dari device/instance lain).
 
-- Zod schema untuk semua API input dan config MCP.
-- Admin auth untuk mutasi (`Authorization: Bearer <HEADMCP_ADMIN_TOKEN>`).
-- Origin check untuk mutating browser requests.
-- Rate limit basic per IP/token (MVP in-memory; produksi: Redis/KV).
-- Audit log untuk config changes dan tool calls (redact secrets).
-- CSP ketat, tanpa `unsafe-inline`.
-- Tidak ada secrets di `NEXT_PUBLIC_*`.
+## Keamanan transport & header
+
+- Middleware menetapkan CSP nonce, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, HSTS (produksi).
+- `/api/mcp` menerima Bearer MCP; tanpa token → 401/503.
 
 ## Observability
 
-- Structured logs (server-side) dengan request id.
-- Audit log table untuk command/config events.
-- Health endpoint `/api/health`.
-- UI status stream via SSE `/api/events`.
+- `/api/health` (driver, jumlah server/tool, latency), audit log, `wrangler tail`, Observability Worker aktif.
 
-## Rencana Migrasi
+## Migrasi lanjutan
 
-- **Storage adapter interface**: `ServerRepository` bisa diganti SQLite -> D1/Postgres.
-- **Transport adapter interface**: streamable-http/SSE sekarang, stdio bridge/WS nanti.
-- **Auth provider interface**: static token sekarang, OAuth/OIDC nanti.
-- **Edge deployment**: pisahkan gateway core dari Next route agar bisa dibundle ke Worker/DO.
+- `SqlClient` (`src/server/db.ts`) adalah seam tunggal: Postgres/Hyperdrive tinggal menambah driver.
+- Transport upstream terisolasi di `src/server/upstream.ts`; stdio/WS bisa ditambah tanpa menyentuh route.
+- Auth provider terisolasi di `src/server/auth.ts` (OAuth/OIDC/mTLS menyusul).

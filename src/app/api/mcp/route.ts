@@ -1,13 +1,13 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createGatewayServer } from "@/server/gateway";
-import { requireAdmin } from "@/server/auth";
+import { requireMcpAuth } from "@/server/auth";
 import { NextRequest } from "next/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 async function handle(req: NextRequest): Promise<Response> {
-  const authError = requireAdmin(req);
+  const authError = requireMcpAuth(req);
   if (authError) return authError;
 
   const transport = new WebStandardStreamableHTTPServerTransport({
@@ -50,6 +50,7 @@ export async function OPTIONS() {
     status: 204,
     headers: {
       Allow: "GET,POST,DELETE,OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization,Content-Type,Mcp-Session-Id,Mcp-Protocol-Version",
     },
   });
 }

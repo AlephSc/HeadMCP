@@ -9,6 +9,13 @@ export interface UpstreamTool {
   inputSchema: Record<string, unknown>;
 }
 
+export class UpstreamTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Upstream timeout after ${timeoutMs}ms`);
+    this.name = "UpstreamTimeoutError";
+  }
+}
+
 function buildHeaders(server: McpServerConfig): Record<string, string> {
   const headers: Record<string, string> = {};
   if (server.authType === "bearer" && server.authSecret) {
@@ -31,36 +38,51 @@ async function withClient<T>(
       ? new SSEClientTransport(url, { requestInit: { headers } })
       : new StreamableHTTPClientTransport(url, { requestInit: { headers } });
 
-  const client = new Client(
-    { name: "headmcp-gateway", version: "0.1.0" },
-    { capabilities: {} },
-  );
+  const client = new Client({ name: "headmcp-gateway", version: "0.2.0" }, { capabilities: {} });
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const timeout = new Promise<never>((_, reject) => {
+    setTimeout(() => {
+      timedOut = true;
+      reject(new UpstreamTimeoutError(timeoutMs));
+    }, timeoutMs);
+  });
+
   try {
-    const connectPromise = client.connect(transport);
-    await Promise.race([
-      connectPromise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Connect timeout after ${timeoutMs}ms`)), timeoutMs);
-      }),
-    ]);
-    return await fn(client);
+    await Promise.race([client.connect(transport), timeout]);
+    return await Promise.race([fn(client), timeout]);
+  } catch (err) {
+    if (timedOut && !(err instanceof UpstreamTimeoutError)) {
+      throw new UpstreamTimeoutError(timeoutMs);
+    }
+    throw err;
   } finally {
-    if (timer) clearTimeout(timer);
     await client.close().catch(() => {});
   }
 }
 
-export async function discoverTools(server: McpServerConfig): Promise<UpstreamTool[]> {
-  return withClient(server, async (client) => {
-    const result = await client.listTools();
-    return (result.tools ?? []).map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object", properties: {} },
-    }));
-  });
+export async function discoverTools(
+  server: McpServerConfig,
+  timeoutMs = 15000,
+): Promise<UpstreamTool[]> {
+  return withClient(
+    server,
+    async (client) => {
+      const result = await client.listTools();
+      return (result.tools ?? []).map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema:
+          (tool.inputSchema as Record<string, unknown>) ?? { type: "object", properties: {} },
+      }));
+    },
+    timeoutMs,
+  );
+}
+
+export interface CallToolOutcome {
+  result: unknown;
+  durationMs: number;
 }
 
 export async function callUpstreamTool(
@@ -68,9 +90,12 @@ export async function callUpstreamTool(
   toolName: string,
   args: Record<string, unknown>,
   timeoutMs = 30000,
-): Promise<unknown> {
-  return withClient(server, async (client) => {
-    const result = await client.callTool({ name: toolName, arguments: args });
-    return result;
-  }, timeoutMs);
+): Promise<CallToolOutcome> {
+  const started = Date.now();
+  const result = await withClient(
+    server,
+    async (client) => client.callTool({ name: toolName, arguments: args }),
+    timeoutMs,
+  );
+  return { result, durationMs: Date.now() - started };
 }

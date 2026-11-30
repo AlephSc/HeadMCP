@@ -42,6 +42,13 @@ yarn-error.log*
 *.db-wal
 data/
 
+# Cloudflare / OpenNext
+.open-next/
+.wrangler/
+
+# Tests
+tests/.tmp/
+
 # IDE
 .vscode/
 .idea/

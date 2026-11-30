@@ -1,16 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { serverCreateSchema } from "@/lib/validation";
-import { requireAdmin } from "@/server/auth";
+import { isAuthError, requireAdmin } from "@/server/auth";
 import { createServer, listServers, toPublicServer } from "@/server/registry";
+import { listCachedTools } from "@/server/tool-cache";
+import { recordAudit } from "@/server/audit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const servers = listServers().map(toPublicServer);
-  return NextResponse.json({ servers });
+  const servers = await listServers();
+  const tools = await listCachedTools();
+  return NextResponse.json({
+    servers: servers.map((server) => ({
+      ...toPublicServer(server),
+      toolCount: tools.filter((tool) => tool.serverId === server.id).length,
+    })),
+  });
 }
 
 export async function POST(request: NextRequest) {
-  const authErr = requireAdmin(request);
-  if (authErr) return authErr;
+  const auth = requireAdmin(request);
+  if (isAuthError(auth)) return auth;
 
   let body: unknown;
   try {
@@ -28,7 +39,15 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const server = createServer(parsed.data);
+    const server = await createServer(parsed.data);
+    await recordAudit({
+      kind: "server.create",
+      actor: auth.actor,
+      serverId: server.id,
+      serverName: server.name,
+      status: "ok",
+      request: { slug: server.slug, baseUrl: server.baseUrl, transport: server.transport },
+    });
     return NextResponse.json({ server: toPublicServer(server) }, { status: 201 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create server";

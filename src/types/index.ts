@@ -10,10 +10,12 @@ export interface McpServerConfig {
   transport: McpTransport;
   authType: AuthType;
   authHeaderName?: string;
-  authSecret?: string; // server-only; never return to client
+  authSecret?: string; // server-only; never returned to clients
   enabled: boolean;
   status: ServerStatus;
   lastSeenAt?: string;
+  timeoutMs?: number;
+  rateLimitPerMin?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,14 +29,30 @@ export interface ToolDescriptor {
   inputSchema: Record<string, unknown>;
 }
 
-export interface CommandLogEntry {
+export interface PublicServer extends Omit<McpServerConfig, "authSecret"> {
+  hasSecret?: boolean;
+  toolCount?: number;
+}
+
+export const GATEWAY_TOOL_PREFIX = "headmcp";
+export const GATEWAY_TOOLS = [
+  "headmcp__list_servers",
+  "headmcp__list_tools",
+  "headmcp__call_tool",
+  "headmcp__server_status",
+] as const;
+
+export interface AuditEvent {
   id: string;
-  serverId: string;
-  toolName: string;
-  status: "pending" | "ok" | "error" | "timeout";
-  durationMs?: number;
   createdAt: string;
-  requestRedacted?: Record<string, unknown>;
-  responseRedacted?: Record<string, unknown>;
+  kind: string;
+  actor?: string;
+  serverId?: string;
+  serverName?: string;
+  toolName?: string;
+  status?: string;
+  durationMs?: number;
+  request?: unknown;
+  response?: unknown;
   errorMessage?: string;
 }

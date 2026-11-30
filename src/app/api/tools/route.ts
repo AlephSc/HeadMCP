@@ -6,22 +6,22 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const tools = listCachedTools();
-  const servers = listServers();
-  const byServer: Record<string, typeof tools> = {};
-  for (const t of tools) {
-    (byServer[t.serverId] ??= []).push(t);
+  const tools = await listCachedTools();
+  const servers = await listServers();
+  const byServer = new Map<string, number>();
+  for (const tool of tools) {
+    byServer.set(tool.serverId, (byServer.get(tool.serverId) ?? 0) + 1);
   }
   return NextResponse.json({
     tools,
     count: tools.length,
-    servers: servers.map((s) => ({
-      id: s.id,
-      slug: s.slug,
-      name: s.name,
-      status: s.status,
-      enabled: s.enabled,
-      toolCount: (byServer[s.id] ?? []).length,
+    servers: servers.map((server) => ({
+      id: server.id,
+      slug: server.slug,
+      name: server.name,
+      status: server.status,
+      enabled: server.enabled,
+      toolCount: byServer.get(server.id) ?? 0,
     })),
   });
 }

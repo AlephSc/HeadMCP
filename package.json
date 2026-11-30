@@ -1,6 +1,6 @@
 {
   "name": "headmcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "HeadMCP - centralized MCP gateway with config UI",
   "license": "MIT",
@@ -10,11 +10,16 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:cf": "opennextjs-cloudflare build",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "db:schema": "wrangler d1 execute headmcp --remote --file=db/schema.sql",
+    "cf-typegen": "wrangler types --env-interface CloudflareEnv"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "better-sqlite3": "^11.10.0",
     "next": "^15.5.12",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
@@ -22,15 +27,22 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.5",
+    "@opennextjs/cloudflare": "^1.20.19",
     "@tailwindcss/postcss": "^4.2.2",
-    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.19.15",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "axe-core": "^4.14.1",
     "eslint": "^9.39.4",
     "eslint-config-next": "^15.5.12",
+    "lighthouse": "^13.6.0",
     "tailwindcss": "^4.2.2",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "wrangler": "^4.169.1"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "workerd@1.20261127.1": true
   }
 }

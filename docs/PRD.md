@@ -195,3 +195,16 @@ Logs
 
 ---
 *Generated via professional-web-craft playbook. Stack decision pending user preference — two paths offered: Cloudflare Workers native (MCP built-in) or Next.js + MCP client library. See section 7.*
+---
+
+## 14. Keputusan yang sudah diselesaikan (implementasi)
+
+Blocker di §12 sudah diputuskan dan dikerjakan:
+
+| Blocker | Keputusan | Implementasi |
+|---|---|---|
+| Stack Cloudflare Workers vs Next.js | **Keduanya**: Next.js App Router dibundel ke Worker via OpenNext; storage D1 | `wrangler.jsonc`, `@opennextjs/cloudflare`, driver D1 di `src/server/db.ts` |
+| Auth OAuth per-server vs token | Token Bearer terpisah (admin, MCP client, device), cek origin, perbandingan constant-time | `src/server/auth.ts` |
+| RAG chatbot | Ditunda (out of scope iterasi ini) | — |
+
+Terpenuhi terhadap §3: 20 tool / 3 backend dengan prefix namespace, ack tool < 3 dtk, event device → UI < 5 dtk, semua endpoint MCP terotentikasi, `tsc` + build + 42 test hijau, deploy produksi hidup.

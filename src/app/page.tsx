@@ -1,5 +1,7 @@
 import { Dashboard } from "@/components/dashboard";
 
+const ENDPOINT = "/api/mcp";
+
 export default function HomePage() {
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
@@ -11,15 +13,25 @@ export default function HomePage() {
           </h1>
           <p className="max-w-2xl text-sm text-[var(--ink-muted)]">
             Gateway terpusat untuk menggabungkan banyak MCP server menjadi satu endpoint.
-            Daftarkan upstream, refresh tools, dan panggil tool lewat gateway.
+            Daftarkan upstream, refresh tools, kirim command dua arah, dan pantau statusnya.
           </p>
         </div>
         <div className="rounded-lg border border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2 text-xs text-[var(--ink-muted)]">
-          <div>MCP endpoint: <code>/api/mcp</code></div>
+          <div>MCP endpoint: <code>{ENDPOINT}</code></div>
           <div>Health: <code>/api/health</code></div>
+          <div>Events: <code>/api/events</code></div>
         </div>
       </header>
+
       <Dashboard />
+
+      <footer className="mt-10 border-t border-[var(--line)] pt-4 text-xs text-[var(--ink-muted)]">
+        <p>
+          Auth: kirim <code>Authorization: Bearer &lt;token&gt;</code> ke <code>{ENDPOINT}</code>.
+          Namespace tool: <code>&lt;serverSlug&gt;__&lt;toolName&gt;</code>; meta-tool gateway berprefix{" "}
+          <code>headmcp__</code>.
+        </p>
+      </footer>
     </main>
   );
 }

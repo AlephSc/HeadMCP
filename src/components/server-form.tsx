@@ -11,6 +11,8 @@ export interface ServerFormData {
   authHeaderName?: string;
   authSecret?: string;
   enabled: boolean;
+  timeoutMs?: number;
+  rateLimitPerMin?: number;
 }
 
 interface Props {
@@ -27,8 +29,10 @@ export function ServerForm({ initial, submitLabel, onSubmit, onCancel, busy }: P
   const [transport, setTransport] = useState<McpTransport>(initial?.transport ?? "streamable-http");
   const [authType, setAuthType] = useState<AuthType>(initial?.authType ?? "none");
   const [authHeaderName, setAuthHeaderName] = useState(initial?.authHeaderName ?? "");
-  const [authSecret, setAuthSecret] = useState(initial?.authSecret ?? "");
+  const [authSecret, setAuthSecret] = useState("");
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [timeoutMs, setTimeoutMs] = useState(String(initial?.timeoutMs ?? 30000));
+  const [rateLimitPerMin, setRateLimitPerMin] = useState(String(initial?.rateLimitPerMin ?? 0));
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -45,8 +49,10 @@ export function ServerForm({ initial, submitLabel, onSubmit, onCancel, busy }: P
         transport,
         authType,
         authHeaderName: authType === "header" ? authHeaderName.trim() : undefined,
-        authSecret: authType !== "none" ? authSecret : undefined,
+        authSecret: authType !== "none" && authSecret ? authSecret : undefined,
         enabled,
+        timeoutMs: Number(timeoutMs) || undefined,
+        rateLimitPerMin: Number(rateLimitPerMin) || 0,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal menyimpan server");
@@ -72,7 +78,7 @@ export function ServerForm({ initial, submitLabel, onSubmit, onCancel, busy }: P
         <label htmlFor="srv-url" className={labelClass}>MCP Base URL</label>
         <input id="srv-url" className={inputClass} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://.../mcp" type="url" required />
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label htmlFor="srv-transport" className={labelClass}>Transport</label>
           <select id="srv-transport" className={inputClass} value={transport} onChange={(e) => setTransport(e.target.value as McpTransport)}>
@@ -97,10 +103,22 @@ export function ServerForm({ initial, submitLabel, onSubmit, onCancel, busy }: P
       )}
       {authType !== "none" && (
         <div>
-          <label htmlFor="srv-secret" className={labelClass}>Secret / Token</label>
+          <label htmlFor="srv-secret" className={labelClass}>
+            Secret / Token {initial ? <span className="text-xs text-[var(--ink-muted)]">(kosongkan untuk mempertahankan)</span> : null}
+          </label>
           <input id="srv-secret" className={inputClass} value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} type="password" placeholder="Disimpan server-side saja" autoComplete="off" />
         </div>
       )}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor="srv-timeout" className={labelClass}>Timeout (ms)</label>
+          <input id="srv-timeout" className={inputClass} value={timeoutMs} onChange={(e) => setTimeoutMs(e.target.value)} type="number" min={1000} max={120000} step={500} />
+        </div>
+        <div>
+          <label htmlFor="srv-rate" className={labelClass}>Rate limit / menit (0 = off)</label>
+          <input id="srv-rate" className={inputClass} value={rateLimitPerMin} onChange={(e) => setRateLimitPerMin(e.target.value)} type="number" min={0} max={100000} />
+        </div>
+      </div>
       <label className="flex items-center gap-2 text-sm text-[var(--ink)]">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         Enabled

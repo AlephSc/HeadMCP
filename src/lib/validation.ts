@@ -11,6 +11,8 @@ const serverCreateBase = z.object({
   authHeaderName: z.string().trim().min(1).max(120).optional(),
   authSecret: z.string().min(1).max(4096).optional(),
   enabled: z.boolean().default(true),
+  timeoutMs: z.coerce.number().int().min(1000).max(120000).optional(),
+  rateLimitPerMin: z.coerce.number().int().min(0).max(100000).optional(),
 });
 
 export const serverCreateSchema = serverCreateBase.superRefine((val, ctx) => {
@@ -27,14 +29,27 @@ export const serverCreateSchema = serverCreateBase.superRefine((val, ctx) => {
   }
 });
 
-export const serverUpdateSchema = serverCreateBase.partial().extend({
-  enabled: z.boolean().optional(),
-});
+export const serverUpdateSchema = serverCreateBase
+  .partial()
+  .extend({ enabled: z.boolean().optional() });
 
 export type ServerCreateInput = z.infer<typeof serverCreateSchema>;
 export type ServerUpdateInput = z.infer<typeof serverUpdateSchema>;
 
 export const toolCallSchema = z.object({
-  tool: z.string().min(1).max(200),
+  namespacedName: z.string().min(1).max(240),
   arguments: z.record(z.unknown()).default({}),
+});
+
+export const deviceEventSchema = z.object({
+  serverId: z.string().min(1).max(120).optional(),
+  serverSlug: z.string().min(1).max(120).optional(),
+  kind: z.string().trim().min(1).max(80).default("state"),
+  payload: z.unknown().optional(),
+});
+
+export const logsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  after: z.string().optional(),
+  serverId: z.string().optional(),
 });

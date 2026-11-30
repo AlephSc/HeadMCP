@@ -1,20 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/server/auth";
-import { proxyToolCallByServerId } from "@/server/gateway";
+import { isAuthError, requireAdmin } from "@/server/auth";
+import { callToolByServerId } from "@/server/gateway";
 import { findToolByNamespacedName } from "@/server/tool-cache";
-import { z } from "zod";
+import { toolCallSchema } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({
-  namespacedName: z.string().min(1),
-  arguments: z.record(z.unknown()).default({}),
-});
-
 export async function POST(req: NextRequest) {
-  const authError = requireAdmin(req);
-  if (authError) return authError;
+  const auth = requireAdmin(req);
+  if (isAuthError(auth)) return auth;
 
   let body: unknown;
   try {
@@ -22,7 +17,7 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  const parsed = bodySchema.safeParse(body);
+  const parsed = toolCallSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Validation failed", issues: parsed.error.flatten() },
@@ -30,24 +25,34 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const tool = findToolByNamespacedName(parsed.data.namespacedName);
+  const tool = await findToolByNamespacedName(parsed.data.namespacedName);
   if (!tool) {
-    return NextResponse.json({ error: "Tool not found in cache. Refresh server tools first." }, { status: 404 });
+    return NextResponse.json(
+      { ok: false, error: "Tool not found in cache. Refresh server tools first." },
+      { status: 404 },
+    );
   }
 
-  const started = Date.now();
   try {
-    const result = await proxyToolCallByServerId(tool.serverId, tool.name, parsed.data.arguments);
+    const outcome = await callToolByServerId(tool.serverId, tool.name, parsed.data.arguments, auth.actor);
+    const toolFailed = Boolean((outcome.result as { isError?: boolean } | null)?.isError);
     return NextResponse.json({
-      ok: true,
+      ok: !toolFailed,
       tool: parsed.data.namespacedName,
-      durationMs: Date.now() - started,
-      result,
+      durationMs: outcome.durationMs,
+      result: outcome.result,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    const retryAfter = (err as { retryAfterSeconds?: number }).retryAfterSeconds;
+    if (retryAfter) {
+      return NextResponse.json(
+        { ok: false, tool: parsed.data.namespacedName, error: message },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } },
+      );
+    }
     return NextResponse.json(
-      { ok: false, tool: parsed.data.namespacedName, durationMs: Date.now() - started, error: message },
+      { ok: false, tool: parsed.data.namespacedName, error: message },
       { status: 502 },
     );
   }

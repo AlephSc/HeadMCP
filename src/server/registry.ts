@@ -2,6 +2,8 @@ import { getDb } from "./db";
 import type { AuthType, McpServerConfig, McpTransport, ServerStatus } from "@/types";
 import { nowIso, slugify, uuid } from "@/lib/utils";
 
+export const RESERVED_SLUGS = new Set(["headmcp"]);
+
 interface ServerRow {
   id: string;
   name: string;
@@ -14,6 +16,8 @@ interface ServerRow {
   enabled: number;
   status: ServerStatus;
   last_seen_at: string | null;
+  timeout_ms: number;
+  rate_limit_per_min: number;
   created_at: string;
   updated_at: string;
 }
@@ -31,26 +35,28 @@ function rowToConfig(row: ServerRow): McpServerConfig {
     enabled: row.enabled === 1,
     status: row.status,
     lastSeenAt: row.last_seen_at ?? undefined,
+    timeoutMs: Number(row.timeout_ms ?? 30000),
+    rateLimitPerMin: Number(row.rate_limit_per_min ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-export function listServers(): McpServerConfig[] {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM servers ORDER BY created_at DESC").all() as ServerRow[];
+export async function listServers(): Promise<McpServerConfig[]> {
+  const db = await getDb();
+  const rows = await db.all<ServerRow>("SELECT * FROM servers ORDER BY created_at DESC");
   return rows.map(rowToConfig);
 }
 
-export function getServer(id: string): McpServerConfig | null {
-  const db = getDb();
-  const row = db.prepare("SELECT * FROM servers WHERE id = ?").get(id) as ServerRow | undefined;
+export async function getServer(id: string): Promise<McpServerConfig | null> {
+  const db = await getDb();
+  const row = await db.get<ServerRow>("SELECT * FROM servers WHERE id = ?", [id]);
   return row ? rowToConfig(row) : null;
 }
 
-export function getServerBySlug(slug: string): McpServerConfig | null {
-  const db = getDb();
-  const row = db.prepare("SELECT * FROM servers WHERE slug = ?").get(slug) as ServerRow | undefined;
+export async function getServerBySlug(slug: string): Promise<McpServerConfig | null> {
+  const db = await getDb();
+  const row = await db.get<ServerRow>("SELECT * FROM servers WHERE slug = ?", [slug]);
   return row ? rowToConfig(row) : null;
 }
 
@@ -62,35 +68,50 @@ export interface CreateServerInput {
   authHeaderName?: string;
   authSecret?: string;
   enabled: boolean;
+  timeoutMs?: number;
+  rateLimitPerMin?: number;
 }
 
-export function createServer(input: CreateServerInput): McpServerConfig {
-  const db = getDb();
+export async function createServer(input: CreateServerInput): Promise<McpServerConfig> {
+  const db = await getDb();
   const now = nowIso();
   const baseSlug = slugify(input.name);
   let slug = baseSlug;
-  for (let i = 2; getServerBySlug(slug); i += 1) slug = `${baseSlug}-${i}`;
+  for (let i = 2; (await getServerBySlug(slug)) !== null; i += 1) {
+    slug = `${baseSlug}-${i}`;
+  }
+  if (RESERVED_SLUGS.has(slug)) slug = `${slug}-server`;
+
   const id = uuid();
-  db.prepare(`
-    INSERT INTO servers (id, name, slug, base_url, transport, auth_type, auth_header_name, auth_secret, enabled, status, created_at, updated_at)
-    VALUES (@id, @name, @slug, @baseUrl, @transport, @authType, @authHeaderName, @authSecret, @enabled, 'unknown', @now, @now)
-  `).run({
-    id,
-    name: input.name.trim(),
-    slug,
-    baseUrl: input.baseUrl.trim(),
-    transport: input.transport,
-    authType: input.authType,
-    authHeaderName: input.authHeaderName ?? null,
-    authSecret: input.authSecret ?? null,
-    enabled: input.enabled ? 1 : 0,
-    now,
-  });
-  return getServer(id)!;
+  await db.run(
+    `INSERT INTO servers
+      (id, name, slug, base_url, transport, auth_type, auth_header_name, auth_secret,
+       enabled, status, timeout_ms, rate_limit_per_min, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?, ?)`,
+    [
+      id,
+      input.name.trim(),
+      slug,
+      input.baseUrl.trim(),
+      input.transport,
+      input.authType,
+      input.authHeaderName ?? null,
+      input.authSecret ?? null,
+      input.enabled ? 1 : 0,
+      input.timeoutMs ?? 30000,
+      input.rateLimitPerMin ?? 0,
+      now,
+      now,
+    ],
+  );
+  return (await getServer(id))!;
 }
 
-export function updateServer(id: string, patch: Partial<CreateServerInput>): McpServerConfig | null {
-  const existing = getServer(id);
+export async function updateServer(
+  id: string,
+  patch: Partial<CreateServerInput>,
+): Promise<McpServerConfig | null> {
+  const existing = await getServer(id);
   if (!existing) return null;
   const next = {
     name: patch.name?.trim() ?? existing.name,
@@ -98,38 +119,57 @@ export function updateServer(id: string, patch: Partial<CreateServerInput>): Mcp
     transport: patch.transport ?? existing.transport,
     authType: patch.authType ?? existing.authType,
     authHeaderName: patch.authHeaderName !== undefined ? patch.authHeaderName : existing.authHeaderName,
-    authSecret: patch.authSecret !== undefined ? patch.authSecret : existing.authSecret,
+    authSecret: patch.authSecret !== undefined && patch.authSecret !== "" ? patch.authSecret : existing.authSecret,
     enabled: patch.enabled ?? existing.enabled,
+    timeoutMs: patch.timeoutMs ?? existing.timeoutMs ?? 30000,
+    rateLimitPerMin: patch.rateLimitPerMin ?? existing.rateLimitPerMin ?? 0,
   };
-  const db = getDb();
-  db.prepare(`
-    UPDATE servers SET name=@name, base_url=@baseUrl, transport=@transport, auth_type=@authType,
-      auth_header_name=@authHeaderName, auth_secret=@authSecret, enabled=@enabled, updated_at=@updatedAt
-    WHERE id=@id
-  `).run({
-    id,
-    name: next.name,
-    baseUrl: next.baseUrl,
-    transport: next.transport,
-    authType: next.authType,
-    authHeaderName: next.authHeaderName ?? null,
-    authSecret: next.authSecret ?? null,
-    enabled: next.enabled ? 1 : 0,
-    updatedAt: nowIso(),
-  });
+  const db = await getDb();
+  await db.run(
+    `UPDATE servers SET name=?, base_url=?, transport=?, auth_type=?,
+       auth_header_name=?, auth_secret=?, enabled=?, timeout_ms=?, rate_limit_per_min=?, updated_at=?
+     WHERE id=?`,
+    [
+      next.name,
+      next.baseUrl,
+      next.transport,
+      next.authType,
+      next.authHeaderName ?? null,
+      next.authSecret ?? null,
+      next.enabled ? 1 : 0,
+      next.timeoutMs,
+      next.rateLimitPerMin,
+      nowIso(),
+      id,
+    ],
+  );
   return getServer(id);
 }
 
-export function deleteServer(id: string): boolean {
-  const db = getDb();
-  const info = db.prepare("DELETE FROM servers WHERE id = ?").run(id);
-  return info.changes > 0;
+export async function deleteServer(id: string): Promise<boolean> {
+  const db = await getDb();
+  const res = await db.run("DELETE FROM servers WHERE id = ?", [id]);
+  return res.changes > 0;
 }
 
-export function setServerStatus(id: string, status: ServerStatus, lastSeenAt?: string): void {
-  const db = getDb();
-  db.prepare("UPDATE servers SET status=?, last_seen_at=?, updated_at=? WHERE id=?")
-    .run(status, lastSeenAt ?? null, nowIso(), id);
+export async function setServerStatus(
+  id: string,
+  status: ServerStatus,
+  lastSeenAt?: string,
+): Promise<void> {
+  const db = await getDb();
+  await db.run("UPDATE servers SET status=?, last_seen_at=?, updated_at=? WHERE id=?", [
+    status,
+    lastSeenAt ?? null,
+    nowIso(),
+    id,
+  ]);
+}
+
+export async function countServers(): Promise<number> {
+  const db = await getDb();
+  const row = await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM servers");
+  return Number(row?.n ?? 0);
 }
 
 export function toPublicServer(server: McpServerConfig) {

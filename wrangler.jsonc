@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "headmcp",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "headmcp",
+      "database_id": "14cced6e-60c0-4961-9a18-4bbac59df0d4"
+    }
+  ],
+  "vars": {
+    "HEADMCP_DRIVER": "d1",
+    "NODE_ENV": "production",
+    "HEADMCP_DB_PATH": "./data/headmcp.db"
+  }
+}
