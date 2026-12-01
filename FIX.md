@@ -250,6 +250,8 @@ npm run migrate:secrets -- --dry-run                 # 0 row plaintext
 
 Tiap PR wajib menyertakan: file yang disentuh, test baru, dan satu paragraf "risiko yang tersisa".
 
+---
+
 ## 9. Pembagian PR yang disarankan
 
 1. `fix(ssrf): reject redirects and validate resolved hosts` (+ allowlist env + docs)
@@ -257,3 +259,74 @@ Tiap PR wajib menyertakan: file yang disentuh, test baru, dan satu paragraf "ris
 3. `feat(cache): TTL + stale-while-revalidate`
 4. `perf(gateway): single query tool catalog` + `fix(api): clearAuthSecret`
 5. `perf(upstream): client pooling with idle eviction` (paling akhir, wajib benchmark)
+
+---
+
+## 10. Arsitektur — Akses upstream home server tanpa IP publik (Cloudflare Tunnel)
+
+### Konteks
+Home server kamu nggak punya IP/domain publik, dan kamu nggak mau setup tunnel satu per device karena memakan waktu. Cloudflare Tunnel dipilih karena satu tunnel bisa melayani banyak device di belakang NAT yang sama — setup satu kali, semua device di jaringan lokal terjangkau.
+
+### Rencana implementasi
+
+**10a. Satu tunnel per lokasi, bukan per device.**
+Pasang satu `cloudflared` di router/PI sebagai gateway. Semua device di belakangnya dijangkau lewat LAN. Dari 10 device jadi 1 setup tunnel. Hostname upstream di HeadMCP ditetapkan ke `*.cloudflaredomain.com` yang di-routing tunnel ke IP lokal masing-masing device.
+
+**10b. Pakai token, bukan `cert.pem`.**
+Remotely-managed tunnel cukup `cloudflared tunnel run --token <token>`. Tanpa file config, tanpa login, tanpa DNS manual.
+
+**10c. Onboarding one-liner idempoten.**
+Tambahkan `scripts/setup-tunnel.sh`:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+TOKEN="${1:?Usage: setup-tunnel.sh <tunnel-token>}"
+IMAGE="cloudflare/cloudflared:latest"
+CONTAINER_NAME="headmcp-tunnel"
+
+if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+  docker rm -f "${CONTAINER_NAME}"
+fi
+
+docker run -d \
+  --name "${CONTAINER_NAME}" \
+  --restart unless-stopped \
+  "${IMAGE}" tunnel --no-autoupdate run --token "${TOKEN}"
+
+echo "Tunnel running. Verifikasi: docker logs ${CONTAINER_NAME}"
+```
+
+Skrip ini aman dijalankan berulang kali (idempoten): container lama dihapus dan dibuat ulang.
+
+**10d. HeadMCP bagikan perintah siap-tempel.**
+Tambahkan endpoint `POST /api/servers/{id}/tunnel-setup` yang menghasilkan `docker run ... --token <named-token-per-device>` untuk device yang belum punya tunnel. Setup jadi "klik, copy, paste", bukan mikir.
+
+**10e. Inventaris dan rotasi token.**
+Tabel `tunnel_tokens` dengan `{ device_id, token_hash, created_at, last_used_at, revoked_at }`. Token adalah kredensial — kalau bocor, orang bisa pasang tunnel ke hostname kamu. Wajib named token per device (dicabut satu-satu), rotasi berkala, dan catat siapa pemiliknya.
+
+### Trade-off yang harus disadari
+
+| Aspek | Tunnel | Agent pull (alternatif) |
+|---|---|---|
+| Setup | Simpel, satu kali | Butuh tabel baru + agent di rumah |
+| Endpoint rumah | Publik (dilindungi Access/mTLS) | Nol inbound |
+| Latensi | Langsung, real-time | Tunggu poll berikutnya |
+| Jika tunnel mati | Semua putus | Tinggal ketinggalan, gagal diam-diam |
+| Ketergantungan | Cloudflare | Sendiri, tapi lebih kompleks |
+
+### Catatan keamanan
+- Jangan pakai satu token untuk semua device. Named token per device wajib.
+- Tambahkan Cloudflare Access + mTLS agar hostname tetap "publik di DNS, privat di akses".
+- Worker tidak bisa jadi klien WARP/private network, jadi jalur nol-jejak-publik tetap harus lewat agent pull (future work).
+
+### Test
+- Unit: `scripts/setup-tunnel.sh` idempoten (jalan dua kali, container tidak duplikat).
+- Unit: endpoint `tunnel-setup` menghasilkan perintah dengan token yang valid dan unik per device.
+
+### Acceptance
+- [ ] Satu tunnel melayani semua device di jaringan yang sama.
+- [ ] Token per device tercatat dalam inventaris, dicabut individu.
+- [ ] `scripts/setup-tunnel.sh` tersimpan di repo dan diuji.
+
